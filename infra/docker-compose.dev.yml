@@ -1,0 +1,82 @@
+# ============================================================
+# ATIOS — Development Services
+# Extends core docker-compose.yml with app services
+# ============================================================
+
+services:
+  # ---- Backend (NestJS) ----
+  backend:
+    build:
+      context: ../
+      dockerfile: infra/docker/Dockerfile.backend
+    container_name: atios-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: 3001
+      DATABASE_URL: postgresql://atios:atios_dev_password@postgres:5432/atios?schema=public
+      REDIS_URL: redis://redis:6379
+      NATS_URL: nats://nats:4222
+      JWT_SECRET: dev-secret-change-in-production-minimum-64-characters-long-string
+      ANALYTICS_API_URL: http://analytics:8000
+    ports:
+      - "3001:3001"
+      - "9229:9229"  # Node.js debugger
+    volumes:
+      - ../backend/src:/app/backend/src
+      - ../shared/src:/app/shared/src
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    networks:
+      - atios-network
+
+  # ---- Analytics (Python/FastAPI) ----
+  analytics:
+    build:
+      context: ../
+      dockerfile: infra/docker/Dockerfile.analytics
+    container_name: atios-analytics
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql://atios:atios_dev_password@postgres:5432/atios
+      REDIS_URL: redis://redis:6379
+      NATS_URL: nats://nats:4222
+      API_KEY: dev-analytics-key
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../analytics/src:/app/src
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    networks:
+      - atios-network
+
+  # ---- Frontend (Next.js — dev server only) ----
+  frontend:
+    build:
+      context: ../
+      dockerfile: infra/docker/Dockerfile.frontend
+    container_name: atios-frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+      NEXT_PUBLIC_WS_URL: ws://localhost:3001
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../frontend/src:/app/frontend/src
+    depends_on:
+      - backend
+    networks:
+      - atios-network

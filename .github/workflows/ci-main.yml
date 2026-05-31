@@ -1,0 +1,64 @@
+name: CI — Main Branch
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  build-and-deploy:
+    name: Build, Test & Deploy
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: atios
+          POSTGRES_PASSWORD: atios_test
+          POSTGRES_DB: atios_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Install
+      - run: npm ci
+      - run: pip install -r analytics/requirements.txt
+
+      # Build
+      - run: npm run build
+
+      # Test
+      - run: npm run test:coverage
+        env:
+          DATABASE_URL: postgresql://atios:atios_test@localhost:5432/atios_test
+          REDIS_URL: redis://localhost:6379
+      - run: cd analytics && pytest --cov=src --cov-report=html
+
+      # Deploy Frontend to Cloudflare Pages
+      - name: Deploy Frontend
+        if: success()
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy frontend/.next --project-name=atios
+        continue-on-error: true
+
+      # Upload coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-reports
+          path: |
+            frontend/coverage/
+            backend/coverage/
+            analytics/htmlcov/

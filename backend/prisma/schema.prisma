@@ -1,0 +1,559 @@
+// ============================================================
+// ATIOS — Prisma Database Schema
+// Complete domain model for the trading intelligence platform
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// Authentication & Users
+// ============================================================
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  passwordHash  String    @map("password_hash")
+  displayName   String    @map("display_name")
+  role          UserRole  @default(VIEWER)
+  mfaEnabled    Boolean   @default(false) @map("mfa_enabled")
+  mfaSecret     String?   @map("mfa_secret")
+  isActive      Boolean   @default(true) @map("is_active")
+  lastLoginAt   DateTime? @map("last_login_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  sessions      Session[]
+  auditRecords  AuditRecord[]
+  trades        Trade[]
+
+  @@map("users")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  token        String   @unique
+  refreshToken String   @unique @map("refresh_token")
+  expiresAt    DateTime @map("expires_at")
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+enum UserRole {
+  ADMIN
+  TRADER
+  ANALYST
+  VIEWER
+}
+
+// ============================================================
+// Market Data
+// ============================================================
+
+model Asset {
+  id          String     @id @default(uuid())
+  ticker      String     @unique
+  name        String
+  assetClass  AssetClass @map("asset_class")
+  exchange    String?
+  isActive    Boolean    @default(true) @map("is_active")
+  metadata    Json?
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  ohlcvData   OhlcvData[]
+  trades      Trade[]
+  forecasts   Forecast[]
+  signals     Signal[]
+
+  @@map("assets")
+}
+
+model OhlcvData {
+  id        String   @id @default(uuid())
+  assetId   String   @map("asset_id")
+  timeframe String   // 1m, 5m, 15m, 1h, 4h, 1d, 1w
+  timestamp DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float
+  source    String   @default("primary")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  asset     Asset    @relation(fields: [assetId], references: [id])
+
+  @@unique([assetId, timeframe, timestamp])
+  @@index([assetId, timeframe, timestamp])
+  @@index([timestamp])
+  @@map("ohlcv_data")
+}
+
+model MarketRegimeRecord {
+  id              String   @id @default(uuid())
+  ticker          String
+  regime          String   // TRENDING_BULLISH, TRENDING_BEARISH, RANGING, etc.
+  confidence      Float
+  trendStrength   Float?   @map("trend_strength")
+  volatility      Float?
+  evidence        Json     // Array of supporting evidence
+  detectedAt      DateTime @map("detected_at")
+  endedAt         DateTime? @map("ended_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([ticker, detectedAt])
+  @@map("market_regime_records")
+}
+
+enum AssetClass {
+  STOCK
+  ETF
+  CRYPTO
+  FOREX
+  COMMODITY
+}
+
+// ============================================================
+// Strategies
+// ============================================================
+
+model Strategy {
+  id              String         @id @default(uuid())
+  name            String         @unique
+  type            StrategyType
+  description     String?
+  parameters      Json           // Strategy-specific configuration
+  status          StrategyStatus @default(BACKTESTING)
+  capitalAlloc    Float          @default(0) @map("capital_alloc")
+  healthScore     Float          @default(100) @map("health_score")
+  enabledReason   String?        @map("enabled_reason")
+  disabledReason  String?        @map("disabled_reason")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  metrics         StrategyMetrics[]
+  signals         Signal[]
+  trades          Trade[]
+
+  @@map("strategies")
+}
+
+model StrategyMetrics {
+  id            String   @id @default(uuid())
+  strategyId    String   @map("strategy_id")
+  period        String   // daily, weekly, monthly, all_time
+  sharpeRatio   Float    @map("sharpe_ratio")
+  sortinoRatio  Float    @map("sortino_ratio")
+  winRate       Float    @map("win_rate")
+  profitFactor  Float    @map("profit_factor")
+  maxDrawdown   Float    @map("max_drawdown")
+  totalTrades   Int      @map("total_trades")
+  totalPnl      Float    @map("total_pnl")
+  consistency   Float    @default(0)
+  stability     Float    @default(0)
+  recordedAt    DateTime @map("recorded_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  strategy      Strategy @relation(fields: [strategyId], references: [id])
+
+  @@index([strategyId, recordedAt])
+  @@map("strategy_metrics")
+}
+
+enum StrategyType {
+  TREND_FOLLOWING
+  MEAN_REVERSION
+  VOLATILITY
+  STATISTICAL
+  PORTFOLIO
+}
+
+enum StrategyStatus {
+  ACTIVE
+  PAUSED
+  RETIRED
+  BACKTESTING
+  PROMOTED
+  DEMOTED
+}
+
+// ============================================================
+// Signals
+// ============================================================
+
+model Signal {
+  id            String   @id @default(uuid())
+  strategyId    String   @map("strategy_id")
+  assetId       String   @map("asset_id")
+  direction     TradeDirection
+  strength      Float    // -1.0 to 1.0
+  confidence    Float    // 0.0 to 1.0
+  indicators    Json     // Contributing indicator values
+  reasoning     String?
+  generatedAt   DateTime @map("generated_at")
+  expiresAt     DateTime? @map("expires_at")
+  consumed      Boolean  @default(false)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  strategy      Strategy @relation(fields: [strategyId], references: [id])
+  asset         Asset    @relation(fields: [assetId], references: [id])
+
+  @@index([strategyId, generatedAt])
+  @@index([assetId, generatedAt])
+  @@map("signals")
+}
+
+// ============================================================
+// Trades & Lifecycle
+// ============================================================
+
+model Trade {
+  id              String         @id @default(uuid())
+  assetId         String         @map("asset_id")
+  strategyId      String?        @map("strategy_id")
+  userId          String?        @map("user_id")
+  direction       TradeDirection
+  lifecycleState  TradeLifecycleState @default(DETECTED) @map("lifecycle_state")
+  quantity        Float
+  entryPrice      Float?         @map("entry_price")
+  exitPrice       Float?         @map("exit_price")
+  stopLoss        Float?         @map("stop_loss")
+  takeProfit      Float?         @map("take_profit")
+  commission      Float          @default(0)
+  slippage        Float          @default(0)
+  pnl             Float?
+  pnlPercentage   Float?         @map("pnl_percentage")
+  confidence      Float          @default(0)
+  riskScore       Float          @default(0) @map("risk_score")
+  tradingMode     TradingMode    @default(PAPER) @map("trading_mode")
+  entryReason     String?        @map("entry_reason")
+  exitReason      String?        @map("exit_reason")
+  metadata        Json?
+  detectedAt      DateTime       @default(now()) @map("detected_at")
+  executedAt      DateTime?      @map("executed_at")
+  closedAt        DateTime?      @map("closed_at")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  asset           Asset          @relation(fields: [assetId], references: [id])
+  strategy        Strategy?      @relation(fields: [strategyId], references: [id])
+  user            User?          @relation(fields: [userId], references: [id])
+  lifecycleEvents TradeLifecycleEvent[]
+  decisionTrail   DecisionTrail[]
+
+  @@index([assetId, createdAt])
+  @@index([strategyId, createdAt])
+  @@index([lifecycleState])
+  @@index([tradingMode, createdAt])
+  @@map("trades")
+}
+
+model TradeLifecycleEvent {
+  id          String              @id @default(uuid())
+  tradeId     String              @map("trade_id")
+  fromState   TradeLifecycleState @map("from_state")
+  toState     TradeLifecycleState @map("to_state")
+  reason      String
+  metadata    Json?
+  occurredAt  DateTime            @default(now()) @map("occurred_at")
+
+  trade       Trade               @relation(fields: [tradeId], references: [id])
+
+  @@index([tradeId, occurredAt])
+  @@map("trade_lifecycle_events")
+}
+
+enum TradeDirection {
+  LONG
+  SHORT
+}
+
+enum TradeLifecycleState {
+  DETECTED
+  VALIDATED
+  APPROVED
+  EXECUTED
+  MANAGED
+  CLOSED
+  REVIEWED
+  ARCHIVED
+}
+
+enum TradingMode {
+  RESEARCH
+  BACKTEST
+  PAPER
+  SIMULATION
+  LIVE
+}
+
+// ============================================================
+// Portfolio
+// ============================================================
+
+model Portfolio {
+  id              String     @id @default(uuid())
+  name            String     @unique
+  initialCapital  Float      @map("initial_capital")
+  currentEquity   Float      @map("current_equity")
+  availableCapital Float     @map("available_capital")
+  totalExposure   Float      @default(0) @map("total_exposure")
+  tradingMode     TradingMode @default(PAPER) @map("trading_mode")
+  isDefault       Boolean    @default(false) @map("is_default")
+  metadata        Json?
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+
+  positions       Position[]
+  snapshots       PortfolioSnapshot[]
+
+  @@map("portfolios")
+}
+
+model Position {
+  id            String     @id @default(uuid())
+  portfolioId   String     @map("portfolio_id")
+  ticker        String
+  direction     TradeDirection
+  quantity      Float
+  avgEntryPrice Float      @map("avg_entry_price")
+  currentPrice  Float      @map("current_price")
+  unrealizedPnl Float      @map("unrealized_pnl")
+  riskContrib   Float      @default(0) @map("risk_contrib")
+  openedAt      DateTime   @map("opened_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+
+  portfolio     Portfolio  @relation(fields: [portfolioId], references: [id])
+
+  @@unique([portfolioId, ticker, direction])
+  @@map("positions")
+}
+
+model PortfolioSnapshot {
+  id            String   @id @default(uuid())
+  portfolioId   String   @map("portfolio_id")
+  equity        Float
+  cash          Float
+  exposure      Float
+  drawdown      Float
+  dailyPnl      Float    @map("daily_pnl")
+  sharpeRatio   Float?   @map("sharpe_ratio")
+  sortinoRatio  Float?   @map("sortino_ratio")
+  snapshotAt    DateTime @map("snapshot_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  portfolio     Portfolio @relation(fields: [portfolioId], references: [id])
+
+  @@index([portfolioId, snapshotAt])
+  @@map("portfolio_snapshots")
+}
+
+// ============================================================
+// Risk
+// ============================================================
+
+model RiskProfile {
+  id                String  @id @default(uuid())
+  name              String  @unique
+  maxPositionSize   Float   @map("max_position_size")
+  maxExposure       Float   @map("max_exposure")
+  maxDrawdown       Float   @map("max_drawdown")
+  dailyLossLimit    Float   @map("daily_loss_limit")
+  weeklyLossLimit   Float   @map("weekly_loss_limit")
+  monthlyLossLimit  Float   @map("monthly_loss_limit")
+  circuitBreakerState String @default("CLOSED") @map("circuit_breaker_state")
+  isActive          Boolean @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  riskEvents        RiskEvent[]
+
+  @@map("risk_profiles")
+}
+
+model RiskEvent {
+  id              String   @id @default(uuid())
+  riskProfileId   String?  @map("risk_profile_id")
+  eventType       String   @map("event_type") // LIMIT_BREACH, CIRCUIT_BREAKER, ALERT
+  severity        String   // WARNING, CRITICAL
+  limitType       String?  @map("limit_type")
+  currentValue    Float?   @map("current_value")
+  limitValue      Float?   @map("limit_value")
+  action          String   // Action taken
+  details         Json?
+  resolvedAt      DateTime? @map("resolved_at")
+  occurredAt      DateTime @default(now()) @map("occurred_at")
+
+  riskProfile     RiskProfile? @relation(fields: [riskProfileId], references: [id])
+
+  @@index([eventType, occurredAt])
+  @@index([severity])
+  @@map("risk_events")
+}
+
+// ============================================================
+// Forecasts
+// ============================================================
+
+model Forecast {
+  id                   String   @id @default(uuid())
+  assetId              String   @map("asset_id")
+  horizon              String   // 1H, 4H, 24H, 1W, 1M
+  bullishTarget        Float    @map("bullish_target")
+  bullishProbability   Float    @map("bullish_probability")
+  neutralTarget        Float    @map("neutral_target")
+  neutralProbability   Float    @map("neutral_probability")
+  bearishTarget        Float    @map("bearish_target")
+  bearishProbability   Float    @map("bearish_probability")
+  confidence           Float
+  probabilityDist      Json     @map("probability_dist") // ProbabilityDistribution
+  supportingEvidence   Json     @map("supporting_evidence")
+  assumptions          Json
+  riskFactors          Json     @map("risk_factors")
+  historicalAccuracy   Float?   @map("historical_accuracy")
+  actualOutcome        Float?   @map("actual_outcome")
+  outcomeRecordedAt    DateTime? @map("outcome_recorded_at")
+  generatedAt          DateTime @map("generated_at")
+  expiresAt            DateTime @map("expires_at")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  asset                Asset    @relation(fields: [assetId], references: [id])
+
+  @@index([assetId, horizon, generatedAt])
+  @@index([generatedAt])
+  @@map("forecasts")
+}
+
+// ============================================================
+// Explainability & Decision Trail
+// ============================================================
+
+model DecisionTrail {
+  id                    String   @id @default(uuid())
+  tradeId               String?  @map("trade_id")
+  decisionType          String   @map("decision_type") // TRADE_ENTRY, TRADE_EXIT, STRATEGY_CHANGE, RISK_ADJUSTMENT
+  decision              String
+  inputs                Json     // { name, value, weight }[]
+  signals               Json     // { name, value, direction }[]
+  reasoning             String
+  confidence            Float
+  riskAnalysis          String   @map("risk_analysis")
+  alternativesConsidered Json    @map("alternatives_considered") // { alternative, reason, rejectionReason }[]
+  weights               Json     // { factor, weight }[]
+  outcome               Json?    // { result, variance, timestamp }
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  trade                 Trade?   @relation(fields: [tradeId], references: [id])
+
+  @@index([tradeId])
+  @@index([decisionType, createdAt])
+  @@map("decision_trails")
+}
+
+// ============================================================
+// Audit (Immutable)
+// ============================================================
+
+model AuditRecord {
+  id            String   @id @default(uuid())
+  userId        String?  @map("user_id")
+  action        String   // DECISION, TRADE, FORECAST, PARAMETER_CHANGE, DEPLOYMENT, etc.
+  resourceType  String   @map("resource_type")
+  resourceId    String?  @map("resource_id")
+  previousValue Json?    @map("previous_value")
+  newValue      Json?    @map("new_value")
+  details       Json?
+  ipAddress     String?  @map("ip_address")
+  userAgent     String?  @map("user_agent")
+  correlationId String?  @map("correlation_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user          User?    @relation(fields: [userId], references: [id])
+
+  // NOTE: No updatedAt — audit records are IMMUTABLE
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([correlationId])
+  @@map("audit_records")
+}
+
+// ============================================================
+// System Health & Self-Healing
+// ============================================================
+
+model SystemHealthRecord {
+  id          String   @id @default(uuid())
+  service     String
+  status      String   // HEALTHY, DEGRADED, UNHEALTHY, CRITICAL
+  cpu         Float?
+  memory      Float?
+  latency     Float?
+  details     Json?
+  recordedAt  DateTime @default(now()) @map("recorded_at")
+
+  @@index([service, recordedAt])
+  @@map("system_health_records")
+}
+
+model SelfHealingRecord {
+  id              String   @id @default(uuid())
+  failureType     String   @map("failure_type")
+  service         String
+  recoveryAction  String   @map("recovery_action")
+  success         Boolean
+  details         String?
+  durationMs      Int?     @map("duration_ms")
+  occurredAt      DateTime @default(now()) @map("occurred_at")
+
+  @@index([service, occurredAt])
+  @@index([failureType])
+  @@map("self_healing_records")
+}
+
+// ============================================================
+// Backtesting
+// ============================================================
+
+model BacktestRun {
+  id              String   @id @default(uuid())
+  strategyId      String?  @map("strategy_id")
+  ticker          String
+  startDate       DateTime @map("start_date")
+  endDate         DateTime @map("end_date")
+  initialCapital  Float    @map("initial_capital")
+  finalEquity     Float?   @map("final_equity")
+  totalReturn     Float?   @map("total_return")
+  sharpeRatio     Float?   @map("sharpe_ratio")
+  sortinoRatio    Float?   @map("sortino_ratio")
+  maxDrawdown     Float?   @map("max_drawdown")
+  winRate         Float?   @map("win_rate")
+  profitFactor    Float?   @map("profit_factor")
+  totalTrades     Int?     @map("total_trades")
+  parameters      Json
+  status          String   @default("PENDING") // PENDING, RUNNING, COMPLETED, FAILED
+  resultData      Json?    @map("result_data")
+  errorMessage    String?  @map("error_message")
+  startedAt       DateTime? @map("started_at")
+  completedAt     DateTime? @map("completed_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([strategyId, createdAt])
+  @@index([status])
+  @@map("backtest_runs")
+}

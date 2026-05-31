@@ -1,0 +1,33 @@
+FROM node:20-alpine AS base
+WORKDIR /app
+
+# Install dependencies
+COPY backend/package*.json ./backend/
+COPY shared/package*.json ./shared/
+COPY package*.json ./
+RUN npm ci --workspace=backend --workspace=shared 2>/dev/null || npm install --workspace=backend --workspace=shared
+
+# Copy source
+COPY shared/ ./shared/
+COPY backend/ ./backend/
+
+# Generate Prisma client
+WORKDIR /app/backend
+RUN npx prisma generate 2>/dev/null || true
+
+# Development target
+FROM base AS development
+EXPOSE 3001 9229
+CMD ["npm", "run", "start:dev"]
+
+# Production build
+FROM base AS build
+RUN npm run build --workspace=backend
+
+FROM node:20-alpine AS production
+WORKDIR /app
+COPY --from=build /app/backend/dist ./dist
+COPY --from=build /app/backend/node_modules ./node_modules
+COPY --from=build /app/backend/package.json ./
+EXPOSE 3001
+CMD ["node", "dist/main.js"]
